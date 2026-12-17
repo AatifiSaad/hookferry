@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package hookferry.logs.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "hookferry/gen/logs/v1;logsv1";
+
+// DeliveryLogs stores one record per HTTP attempt. The worker writes to it and
+// the API reads from it, so neither of them talks to MongoDB directly.
+service DeliveryLogs {
+  rpc RecordAttempt(RecordAttemptRequest) returns (RecordAttemptResponse);
+  rpc ListAttempts(ListAttemptsRequest) returns (ListAttemptsResponse);
+}
+
+message Attempt {
+  string delivery_id = 1;
+  string event_id = 2;
+  string endpoint_id = 3;
+  int32 attempt_number = 4;
+  string url = 5;
+  // Zero when no response arrived (timeout, DNS failure, refused connection).
+  int32 status_code = 6;
+  string error = 7;
+  map<string, string> response_headers = 8;
+  string response_body = 9;
+  int64 duration_ms = 10;
+  google.protobuf.Timestamp attempted_at = 11;
+}
+
+message RecordAttemptRequest {
+  Attempt attempt = 1;
+}
+
+message RecordAttemptResponse {}
+
+message ListAttemptsRequest {
+  string delivery_id = 1;
+  // Defaults to 50 and is capped at 200.
+  int32 limit = 2;
+}
+
+message ListAttemptsResponse {
+  repeated Attempt attempts = 1;
+}

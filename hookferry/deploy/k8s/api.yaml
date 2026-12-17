@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app: api }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: api }
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0 # start a new pod before stopping an old one
+      maxSurge: 1
+  template:
+    metadata:
+      labels: { app: api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # the "nonroot" user of the distroless image
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: hookferry-api:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: hookferry }
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: hookferry, key: DATABASE_URL }
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: hookferry, key: ADMIN_TOKEN }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: ops, containerPort: 9090 }
+          startupProbe: # allows up to a minute for startup work such as migrations
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: ops }
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              # Keeps serving for a moment, because the load balancer needs
+              # time to notice that this pod is going away.
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+# Needs metrics-server. On kind, see the README.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+# Keeps at least one pod running while nodes are being replaced.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: api }

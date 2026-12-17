@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: logs
+spec:
+  clusterIP: None # headless: DNS returns every pod instead of one virtual address
+  selector: { app: logs }
+  ports:
+    - { name: grpc, port: 50051 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logs
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: logs }
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0 # start a new pod before stopping an old one
+      maxSurge: 1
+  template:
+    metadata:
+      labels: { app: logs }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # the "nonroot" user of the distroless image
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: logs
+          image: hookferry-logs:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: hookferry }
+          ports:
+            - { name: grpc, containerPort: 50051 }
+            - { name: ops, containerPort: 9090 }
+          startupProbe: # allows up to a minute for startup work such as migrations
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: ops }
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              # Keeps serving for a moment, because the load balancer needs
+              # time to notice that this pod is going away.
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+# Keeps at least one pod running while nodes are being replaced.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: logs
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: logs }

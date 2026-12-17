@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hookferry
+data:
+  REDIS_URL: redis://redis:6379/0
+  # "logs" is a headless service, so this name returns the address of every
+  # replica and the gRPC client can spread its calls over them.
+  LOGS_ADDR: dns:///logs:50051
+  MONGO_URL: mongodb://mongo:27017
+  RATE_LIMIT_PER_SECOND: "5000"
+  RATE_LIMIT_BURST: "5000"
+  # For a local cluster only, so that webhooks can reach a test receiver.
+  # Remove this line in production.
+  ALLOW_PRIVATE_TARGETS: "true"
+---
+# Example values for a local cluster. In production, create this Secret outside
+# of Git, for example with External Secrets or Sealed Secrets.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hookferry
+stringData:
+  POSTGRES_PASSWORD: hookferry
+  DATABASE_URL: postgres://hookferry:hookferry@postgres:5432/hookferry
+  ADMIN_TOKEN: dev-admin-token

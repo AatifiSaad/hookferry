@@ -1,0 +1,91 @@
+# Local development only. The passwords here are not secret.
+name: hookferry
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hookferry
+      POSTGRES_PASSWORD: hookferry
+      POSTGRES_DB: hookferry
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      # -h makes it wait for the real server, not the temporary one used for setup.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hookferry"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  mongo:
+    image: mongo:8
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: [mongo:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping: 1}).ok"]
+      interval: 5s
+      retries: 30
+
+  logs:
+    build: { context: ., args: { SERVICE: logs } }
+    environment:
+      MONGO_URL: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    restart: on-failure
+
+  api:
+    build: { context: ., args: { SERVICE: api } }
+    environment:
+      DATABASE_URL: postgres://hookferry:hookferry@postgres:5432/hookferry
+      REDIS_URL: redis://redis:6379/0
+      LOGS_ADDR: dns:///logs:50051
+      ADMIN_TOKEN: dev-admin-token
+      RATE_LIMIT_PER_SECOND: "5000"
+      RATE_LIMIT_BURST: "5000"
+      ALLOW_PRIVATE_TARGETS: "true" # never in production
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: on-failure
+
+  worker:
+    build: { context: ., args: { SERVICE: worker } }
+    environment:
+      DATABASE_URL: postgres://hookferry:hookferry@postgres:5432/hookferry
+      REDIS_URL: redis://redis:6379/0
+      LOGS_ADDR: dns:///logs:50051
+      ALLOW_PRIVATE_TARGETS: "true" # never in production
+    deploy:
+      replicas: 2
+    stop_grace_period: 30s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_started } # the API creates the tables
+    restart: on-failure
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9091:9090"]
+
+  # docker compose run --rm --use-aliases loadtest -events 2000
+  loadtest:
+    build: { context: ., args: { SERVICE: loadtest } }
+    profiles: [tools]
+    environment:
+      ADMIN_TOKEN: dev-admin-token
+    entrypoint: ["/app", "-api", "http://api:8080", "-public-url", "http://loadtest:9999"]
+
+volumes:
+  postgres:
+  mongo:
